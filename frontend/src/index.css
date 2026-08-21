@@ -1,0 +1,146 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  font-family: Inter, 'Segoe UI', sans-serif;
+  color: #e2e8f0;
+  background: #07111f;
+  line-height: 1.5;
+  font-weight: 400;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: #07111f;
+}
+
+body::before {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  content: '';
+  background-image: linear-gradient(rgba(59, 130, 246, 0.045) 1px, transparent 1px), linear-gradient(90deg, rgba(59, 130, 246, 0.045) 1px, transparent 1px), radial-gradient(circle at 82% 8%, rgba(34, 211, 238, 0.12), transparent 28rem), radial-gradient(circle at 12% 92%, rgba(37, 99, 235, 0.12), transparent 26rem);
+  background-size: 32px 32px, 32px 32px, auto, auto;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+button {
+  transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid #22d3ee;
+  outline-offset: 3px;
+}
+
+#root > div {
+  background: transparent;
+}
+
+#root > div.text-slate-900 {
+  color: #cbd5e1;
+}
+
+#root > div h1,
+#root > div h2,
+#root > div h3 {
+  color: #f8fafc;
+}
+
+#root > div p:not([class*='text-']),
+#root > div span:not([class*='text-']) {
+  color: #cbd5e1;
+}
+
+#root > div > header {
+  border-color: rgba(148, 163, 184, 0.16) !important;
+  background: rgba(7, 17, 31, 0.78) !important;
+  box-shadow: 0 1px 0 rgba(34, 211, 238, 0.05);
+}
+
+#root > div > header strong {
+  color: #f8fafc;
+}
+
+#root > div > header small,
+#root > div > header nav button.text-slate-600 {
+  color: #94a3b8;
+}
+
+#root > div strong {
+  color: #e2e8f0;
+}
+
+#root > div .shadow-soft {
+  box-shadow: 0 18px 50px rgba(2, 8, 23, 0.22);
+}
+
+#root > div .bg-white {
+  background-color: rgba(15, 23, 42, 0.92);
+}
+
+#root > div .border-slate-200 {
+  border-color: rgba(148, 163, 184, 0.18);
+}
+
+#root > div .text-slate-900,
+#root > div .text-slate-800 {
+  color: #e2e8f0;
+}
+
+#root > div .text-slate-700 {
+  color: #cbd5e1;
+}
+
+#root > div .text-slate-600,
+#root > div .text-slate-500 {
+  color: #94a3b8;
+}
+
+#root > div .bg-slate-50 {
+  background-color: rgba(30, 41, 59, 0.62);
+}
+
+#root > div .hover\:bg-slate-50:hover {
+  background-color: rgba(30, 41, 59, 0.88);
+}
+
+#root > div .h-80 {
+  overflow: hidden;
+}
+
+@media (max-width: 767px) {
+  #root > div main {
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: #e2e8f0;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #94a3b8;
+  border-radius: 9999px;
+}
