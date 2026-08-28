@@ -168,6 +168,71 @@ npm install
 npm run dev -- --host 0.0.0.0
 ```
 
+## Deploy to Vercel
+
+This repository is configured as a Vercel monorepo deployment. Import the repository in Vercel with the repository root as the project root; `vercel.json` builds the Vite frontend and routes `/api/*` to the Flask function.
+
+Set these Vercel environment variables when needed:
+
+- `SECRET_KEY` - a long random value
+- `FRONTEND_ORIGIN` - the deployed frontend URL, for example `https://your-project.vercel.app`
+- `AI_PROVIDER`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET` as applicable
+
+The Vercel deployment uses SQLite in `/tmp`, which is temporary and may be reset between function instances. It is suitable for the seeded demo only. Use an external database and update `backend/database.py` before using persistent merchant data in production.
+
+### Deploy the Backend on Render
+
+Deploy the backend as a separate Render Web Service. The included `render.yaml` uses Gunicorn, sets `/health` as the health check, and deploys from `backend/`.
+
+After the Render service is live, copy its URL and set this Vercel environment variable:
+
+```env
+VITE_API_BASE_URL=https://your-render-service.onrender.com/api
+```
+
+Set this Render environment variable to the Vercel URL:
+
+```env
+FRONTEND_ORIGIN=https://your-project.vercel.app
+```
+
+The Render Blueprint also enables secure cross-site Flask sessions for the Vercel frontend.
+
+Render also uses an ephemeral filesystem by default. Add a persistent disk mounted at `/var/data` and set `DB_PATH=/var/data/recoverai.db` if you need SQLite data to survive restarts. For production scale, use a managed PostgreSQL database instead.
+
+## How to Use RecoverAI
+
+RecoverAI is a revenue recovery workspace for online merchants. It identifies failed payments, estimates how likely each payment is to be recovered, recommends a safe strategy, and records the decision. The product UI includes a Getting Started guide and a Help & Guide page for first-time users.
+
+### Demo Mode
+
+Demo Mode is a safe Demo/Test Environment using seeded transactions. Recovery actions are simulated; no real customer money is moved.
+
+1. Start the backend with `python app.py` from `recover-ai/backend`.
+2. Start the frontend with `npm run dev -- --host 0.0.0.0` from `recover-ai/frontend`.
+3. Open the local frontend URL, usually `http://localhost:5173`.
+4. Select **Start Demo** or **Launch Interactive Demo**.
+5. Open **Dashboard** and review Revenue at Risk.
+6. Open **Transactions** and select a failed transaction.
+7. Run **AI Recovery Analysis**.
+8. Review the Recovery Score, Confidence, Recommended Strategy, Reasoning, Risk, and Guardrail result.
+9. Approve or reject the action when merchant approval is required.
+10. Execute the simulated recovery action.
+11. Review the recovery outcome in the dashboard, Audit Trail, and Analytics.
+
+### Merchant Mode
+
+1. Select **Create merchant account** and sign up.
+2. Enter the new workspace.
+3. Configure recovery strategies and financial limits in **Guardrails**.
+4. Connect a test payment provider or send test webhook events.
+5. Analyze failed payments from **Transactions**.
+6. Create and manage targeted **Recovery Campaigns**.
+7. Review actions in **Approvals** when explicit approval is required.
+8. Monitor recovery outcomes in **Analytics** and decisions in **Audit**.
+
+Merchant Mode currently uses the local SQLite workspace and mock/test payment service unless provider credentials are configured. A future production integration will replace the simulated payment action with a provider sandbox or approved live workflow.
+
 ## Environment Variables
 
 Create a `.env` file inside `backend/` based on `.env.example`.

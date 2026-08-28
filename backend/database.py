@@ -1,8 +1,12 @@
+import json
 import os
 import sqlite3
 from datetime import datetime
 
-DB_PATH = os.path.join(os.path.dirname(__file__), 'recoverai.db')
+DB_PATH = os.getenv(
+    'DB_PATH',
+    os.path.join('/tmp', 'recoverai.db') if os.getenv('VERCEL') else os.path.join(os.path.dirname(__file__), 'recoverai.db'),
+)
 
 
 def get_connection():
@@ -38,10 +42,6 @@ def init_db():
         )
         '''
     )
-    for table in ('transactions', 'audit_events'):
-        columns = {row['name'] for row in conn.execute(f'PRAGMA table_info({table})').fetchall()}
-        if 'workspace_id' not in columns:
-            conn.execute(f'ALTER TABLE {table} ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1')
     conn.execute(
         '''
         CREATE TABLE IF NOT EXISTS audit_events (
@@ -53,10 +53,82 @@ def init_db():
             guardrail TEXT,
             approval TEXT,
             outcome TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            workspace_id INTEGER NOT NULL DEFAULT 1
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS recovery_campaigns (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            target_failure_type TEXT NOT NULL,
+            customer_segment TEXT NOT NULL,
+            min_amount REAL NOT NULL DEFAULT 0,
+            max_amount REAL NOT NULL DEFAULT 0,
+            recovery_strategy TEXT NOT NULL DEFAULT 'payment_link',
+            max_retry_count INTEGER NOT NULL DEFAULT 2,
+            approval_required INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'draft',
+            start_date TEXT,
+            end_date TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS guardrail_settings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL UNIQUE,
+            max_automatic_amount REAL NOT NULL DEFAULT 10000,
+            max_retry_attempts INTEGER NOT NULL DEFAULT 2,
+            min_confidence INTEGER NOT NULL DEFAULT 75,
+            approval_above_amount REAL NOT NULL DEFAULT 25000,
+            allowed_strategies TEXT NOT NULL DEFAULT 'payment_link,retry_payment,update_payment_method,customer_followup,manual_review',
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        '''
+    )
+    conn.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            message TEXT NOT NULL,
+            type TEXT NOT NULL DEFAULT 'info',
+            is_read INTEGER NOT NULL DEFAULT 0,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
         '''
     )
+    conn.execute(
+        '''
+        CREATE TABLE IF NOT EXISTS recovery_outcomes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL,
+            transaction_id TEXT NOT NULL,
+            campaign_id INTEGER,
+            outcome_status TEXT NOT NULL DEFAULT 'pending',
+            recovered_amount REAL NOT NULL DEFAULT 0,
+            recovery_time_hours REAL NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+        '''
+    )
+    for table in ('transactions', 'audit_events'):
+        columns = {row['name'] for row in conn.execute(f'PRAGMA table_info({table})').fetchall()}
+        if 'workspace_id' not in columns:
+            conn.execute(f'ALTER TABLE {table} ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_recovery_campaigns_workspace ON recovery_campaigns(workspace_id)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_notifications_workspace ON notifications(workspace_id)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_guardrail_settings_workspace ON guardrail_settings(workspace_id)')
+    conn.execute('CREATE INDEX IF NOT EXISTS idx_recovery_outcomes_workspace ON recovery_outcomes(workspace_id)')
     conn.commit()
     conn.close()
 
@@ -282,6 +354,249 @@ def get_workspace(workspace_id):
     row = conn.execute('SELECT * FROM workspaces WHERE id = ?', (workspace_id,)).fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def parse_allowed_strategies(raw_value):
+    if isinstance(raw_value, (list, tuple, set)):
+        return [str(item).strip() for item in raw_value if str(item).strip()]
+    if not raw_value:
+        return ['payment_link', 'retry_payment', 'update_payment_method', 'customer_followup', 'manual_review']
+    if isinstance(raw_value, str):
+        if raw_value.startswith('['):
+            try:
+                parsed = json.loads(raw_value)
+                return parse_allowed_strategies(parsed)
+            except Exception:
+                pass
+        return [item.strip() for item in raw_value.split(',') if item.strip()]
+    return [str(raw_value).strip()]
+
+
+def ensure_default_guardrails(workspace_id):
+    conn = get_connection()
+    row = conn.execute('SELECT * FROM guardrail_settings WHERE workspace_id = ?', (workspace_id,)).fetchone()
+    if row:
+        conn.close()
+        return dict(row)
+    conn.execute(
+        'INSERT INTO guardrail_settings (workspace_id, max_automatic_amount, max_retry_attempts, min_confidence, approval_above_amount, allowed_strategies) VALUES (?, ?, ?, ?, ?, ?)',
+        (workspace_id, 10000, 2, 75, 25000, 'payment_link,retry_payment,update_payment_method,customer_followup,manual_review')
+    )
+    conn.commit()
+    conn.close()
+    return get_guardrail_settings(workspace_id)
+
+
+def get_guardrail_settings(workspace_id=1):
+    conn = get_connection()
+    row = conn.execute('SELECT * FROM guardrail_settings WHERE workspace_id = ?', (workspace_id,)).fetchone()
+    conn.close()
+    if not row:
+        return ensure_default_guardrails(workspace_id)
+    return {
+        'workspace_id': row['workspace_id'],
+        'max_automatic_amount': float(row['max_automatic_amount'] or 0),
+        'max_retry_attempts': int(row['max_retry_attempts'] or 0),
+        'min_confidence': int(row['min_confidence'] or 0),
+        'approval_above_amount': float(row['approval_above_amount'] or 0),
+        'allowed_strategies': parse_allowed_strategies(row['allowed_strategies']),
+        'updated_at': row['updated_at'],
+    }
+
+
+def set_guardrail_settings(workspace_id, payload):
+    settings = get_guardrail_settings(workspace_id)
+    conn = get_connection()
+    conn.execute(
+        '''
+        INSERT INTO guardrail_settings (workspace_id, max_automatic_amount, max_retry_attempts, min_confidence, approval_above_amount, allowed_strategies, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(workspace_id) DO UPDATE SET
+            max_automatic_amount = excluded.max_automatic_amount,
+            max_retry_attempts = excluded.max_retry_attempts,
+            min_confidence = excluded.min_confidence,
+            approval_above_amount = excluded.approval_above_amount,
+            allowed_strategies = excluded.allowed_strategies,
+            updated_at = CURRENT_TIMESTAMP
+        ''',
+        (
+            workspace_id,
+            float(payload.get('max_automatic_amount', settings.get('max_automatic_amount', 10000))),
+            int(payload.get('max_retry_attempts', settings.get('max_retry_attempts', 2))),
+            int(payload.get('min_confidence', settings.get('min_confidence', 75))),
+            float(payload.get('approval_above_amount', settings.get('approval_above_amount', 25000))),
+            ','.join(parse_allowed_strategies(payload.get('allowed_strategies', settings.get('allowed_strategies', [])))),
+        )
+    )
+    conn.commit()
+    conn.close()
+    return get_guardrail_settings(workspace_id)
+
+
+def get_recovery_campaigns(workspace_id=1):
+    conn = get_connection()
+    rows = conn.execute('SELECT * FROM recovery_campaigns WHERE workspace_id = ? ORDER BY created_at DESC', (workspace_id,)).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def create_recovery_campaign(workspace_id, payload):
+    conn = get_connection()
+    cursor = conn.execute(
+        '''
+        INSERT INTO recovery_campaigns (
+            workspace_id, name, target_failure_type, customer_segment, min_amount, max_amount,
+            recovery_strategy, max_retry_count, approval_required, status, start_date, end_date
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''',
+        (
+            workspace_id,
+            payload.get('name', 'New campaign'),
+            payload.get('target_failure_type', 'payment_timeout'),
+            payload.get('customer_segment', 'High Value'),
+            float(payload.get('min_amount', 0) or 0),
+            float(payload.get('max_amount', 0) or 0),
+            payload.get('recovery_strategy', 'payment_link'),
+            int(payload.get('max_retry_count', 2) or 2),
+            int(1 if payload.get('approval_required', True) else 0),
+            payload.get('status', 'draft'),
+            payload.get('start_date'),
+            payload.get('end_date'),
+        ),
+    )
+    conn.commit()
+    campaign_id = cursor.lastrowid
+    conn.close()
+    return get_recovery_campaigns(workspace_id)[0] if get_recovery_campaigns(workspace_id) else None
+
+
+def update_recovery_campaign(workspace_id, campaign_id, payload):
+    conn = get_connection()
+    conn.execute(
+        '''
+        UPDATE recovery_campaigns
+        SET name = ?, target_failure_type = ?, customer_segment = ?, min_amount = ?, max_amount = ?,
+            recovery_strategy = ?, max_retry_count = ?, approval_required = ?, status = ?, start_date = ?, end_date = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND workspace_id = ?
+        ''',
+        (
+            payload.get('name'),
+            payload.get('target_failure_type'),
+            payload.get('customer_segment'),
+            float(payload.get('min_amount', 0) or 0),
+            float(payload.get('max_amount', 0) or 0),
+            payload.get('recovery_strategy'),
+            int(payload.get('max_retry_count', 2) or 2),
+            int(1 if payload.get('approval_required', True) else 0),
+            payload.get('status'),
+            payload.get('start_date'),
+            payload.get('end_date'),
+            campaign_id,
+            workspace_id,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    return get_recovery_campaigns(workspace_id)
+
+
+def get_campaign_metrics(workspace_id=1):
+    campaigns = get_recovery_campaigns(workspace_id)
+    transactions = get_all_transactions(workspace_id)
+    metrics = []
+    for campaign in campaigns:
+        matches = [
+            txn for txn in transactions
+            if txn['failure_reason'] == campaign['target_failure_type']
+            and txn['amount'] >= float(campaign.get('min_amount', 0) or 0)
+            and (not campaign.get('max_amount') or txn['amount'] <= float(campaign.get('max_amount', txn['amount']) or txn['amount']))
+        ]
+        relevant = matches
+        revenue_at_risk = round(sum(item['amount'] for item in relevant))
+        potential = round(sum(item['amount'] for item in relevant if (item.get('recovery_score') or 0) >= 65))
+        recovered = round(sum(item['amount'] for item in relevant if item['status'] == 'recovered'))
+        recovery_rate = round((recovered / revenue_at_risk) * 100, 1) if revenue_at_risk else 0
+        metrics.append({
+            'campaign_id': campaign['id'],
+            'name': campaign['name'],
+            'status': campaign['status'],
+            'customers_targeted': len({item['customer_name'] for item in relevant}),
+            'transactions_targeted': len(relevant),
+            'revenue_at_risk': revenue_at_risk,
+            'potentially_recoverable': potential,
+            'recovered_revenue': recovered,
+            'recovery_rate': recovery_rate,
+            'average_recovery_time': 24 if relevant else 0,
+        })
+    return metrics
+
+
+def get_simulation_summary(workspace_id=1):
+    transactions = get_all_transactions(workspace_id)
+    failed = [txn for txn in transactions if txn['status'] in ('failed', 'pending', 'recoverable')]
+    analyzed = len(failed)
+    revenue_at_risk = round(sum(item['amount'] for item in failed))
+    potential_recovery = round(sum(item['amount'] for item in failed if (item.get('recovery_score') or 0) >= 65))
+    expected_recovery_rate = round((potential_recovery / revenue_at_risk) * 100, 1) if revenue_at_risk else 0
+    high_confidence = sum(1 for item in failed if (item.get('recovery_score') or 0) >= 80)
+    manual_approvals = sum(1 for item in failed if (item.get('recovery_score') or 0) < 70 or float(item.get('amount', 0) or 0) >= 50000)
+    blocked = sum(1 for item in failed if (item.get('recovery_score') or 0) < 50)
+    return {
+        'transactions_analyzed': analyzed,
+        'revenue_at_risk': revenue_at_risk,
+        'potential_recovery': potential_recovery,
+        'expected_recovery_rate': expected_recovery_rate,
+        'high_confidence_opportunities': high_confidence,
+        'manual_approvals_required': manual_approvals,
+        'blocked_by_guardrails': blocked,
+        'simulated': True,
+        'label': 'SIMULATION\nNO REAL PAYMENT PROCESSED',
+    }
+
+
+def get_strategy_analytics(workspace_id=1):
+    transactions = get_all_transactions(workspace_id)
+    strategy_map = {}
+    for item in transactions:
+        strategy = item.get('recommended_action') or 'manual_review'
+        bucket = strategy_map.setdefault(strategy, {'strategy': strategy, 'attempts': 0, 'recovered_revenue': 0, 'recovery_rate': 0.0})
+        bucket['attempts'] += 1
+        if item.get('status') == 'recovered':
+            bucket['recovered_revenue'] += float(item.get('amount', 0) or 0)
+    result = []
+    for strategy, value in strategy_map.items():
+        attempts = value['attempts']
+        recovered_revenue = value['recovered_revenue']
+        recovery_rate = round((recovered_revenue / max(sum(tx['amount'] for tx in transactions if (tx.get('recommended_action') or 'manual_review') == strategy), 1)) * 100, 1)
+        result.append({
+            'strategy': strategy,
+            'attempts': attempts,
+            'recovered': recovered_revenue,
+            'recovery_rate': recovery_rate,
+        })
+    return result
+
+
+def get_notifications(workspace_id=1):
+    conn = get_connection()
+    rows = conn.execute('SELECT * FROM notifications WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 20', (workspace_id,)).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def create_notification(workspace_id, title, message, notification_type='info'):
+    conn = get_connection()
+    conn.execute('INSERT INTO notifications (workspace_id, title, message, type) VALUES (?, ?, ?, ?)', (workspace_id, title, message, notification_type))
+    conn.commit()
+    conn.close()
+    return get_notifications(workspace_id)
+
+
+def get_webhook_activity(workspace_id=1):
+    conn = get_connection()
+    rows = conn.execute('SELECT * FROM webhook_events WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50', (workspace_id,)).fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
 
 
 def record_webhook(workspace_id, provider_event_id, event_type, payload):

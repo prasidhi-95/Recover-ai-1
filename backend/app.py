@@ -8,7 +8,15 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from database import init_db, get_all_transactions, get_transaction_by_id, get_dashboard_stats, get_analytics, update_transaction_status, seed_database, get_customers, get_derived_metrics, get_audit_events, add_audit_event, get_or_create_demo_workspace, create_workspace, create_user, get_user, get_workspace, record_webhook, upsert_transaction
+from database import (
+    init_db, get_all_transactions, get_transaction_by_id, get_dashboard_stats, get_analytics,
+    update_transaction_status, seed_database, get_customers, get_derived_metrics, get_audit_events,
+    add_audit_event, get_or_create_demo_workspace, create_workspace, create_user, get_user,
+    get_workspace, record_webhook, upsert_transaction, get_guardrail_settings, set_guardrail_settings,
+    get_recovery_campaigns, create_recovery_campaign, update_recovery_campaign, get_campaign_metrics,
+    get_simulation_summary, get_strategy_analytics, get_notifications, create_notification,
+    get_webhook_activity
+)
 from agent import analyze_transaction, ALLOWED_ACTIONS
 from razorpay_service import create_payment_link
 
@@ -16,7 +24,32 @@ load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv('SECRET_KEY', 'recoverai-local-demo-secret-change-me')
-CORS(app, resources={r'/api/*': {'origins': os.getenv('FRONTEND_ORIGIN', 'http://localhost:5173')}}, supports_credentials=True)
+app.config['SESSION_COOKIE_SAMESITE'] = os.getenv('SESSION_COOKIE_SAMESITE', 'Lax')
+app.config['SESSION_COOKIE_SECURE'] = os.getenv('SESSION_COOKIE_SECURE', 'false').lower() == 'true'
+
+frontend_origins = os.getenv('FRONTEND_ORIGIN', '')
+allowed_origins = [origin.strip() for origin in frontend_origins.split(',') if origin.strip()]
+allowed_origins.extend([
+    'http://localhost:5173',
+    'http://localhost:4173',
+    'http://127.0.0.1:5173',
+    'http://127.0.0.1:4173',
+])
+allowed_origins = list(dict.fromkeys(allowed_origins))
+CORS(app, resources={r'/api/*': {'origins': allowed_origins}}, supports_credentials=True)
+
+
+@app.after_request
+def add_local_cors_headers(response):
+    origin = request.headers.get('Origin')
+    if request.path.startswith('/api/') and origin:
+        response.headers['Access-Control-Allow-Origin'] = origin
+        response.headers['Access-Control-Allow-Credentials'] = 'true'
+        response.headers['Access-Control-Allow-Headers'] = 'Content-Type'
+        response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, OPTIONS'
+        response.headers.add('Vary', 'Origin')
+    return response
+
 
 init_db()
 DEMO_WORKSPACE_ID = get_or_create_demo_workspace()
@@ -93,6 +126,103 @@ def me():
 @workspace_required
 def dashboard(workspace_id):
     return jsonify(get_dashboard_stats(workspace_id))
+
+
+@app.route('/api/guardrails', methods=['GET'])
+@workspace_required
+def guardrails(workspace_id):
+    return jsonify(get_guardrail_settings(workspace_id))
+
+
+@app.route('/api/guardrails', methods=['POST'])
+@workspace_required
+def save_guardrails(workspace_id):
+    payload = request.get_json(silent=True) or {}
+    return jsonify(set_guardrail_settings(workspace_id, payload))
+
+
+@app.route('/api/campaigns', methods=['GET'])
+@workspace_required
+def campaigns(workspace_id):
+    return jsonify({
+        'campaigns': get_recovery_campaigns(workspace_id),
+        'metrics': get_campaign_metrics(workspace_id),
+    })
+
+
+@app.route('/api/campaigns', methods=['POST'])
+@workspace_required
+def create_campaign(workspace_id):
+    payload = request.get_json(silent=True) or {}
+    campaign = create_recovery_campaign(workspace_id, payload)
+    if not campaign:
+        return jsonify({'error': 'Unable to create campaign'}), 400
+    create_notification(workspace_id, 'Campaign created', f"Campaign '{campaign.get('name')}' is ready for launch.", 'info')
+    return jsonify({'status': 'success', 'campaign': campaign}), 201
+
+
+@app.route('/api/campaigns/<int:campaign_id>', methods=['PUT'])
+@workspace_required
+def update_campaign(workspace_id, campaign_id):
+    payload = request.get_json(silent=True) or {}
+    campaigns_list = update_recovery_campaign(workspace_id, campaign_id, payload)
+    return jsonify({'status': 'success', 'campaigns': campaigns_list})
+
+
+@app.route('/api/campaigns/<int:campaign_id>/status', methods=['POST'])
+@workspace_required
+def campaign_status(workspace_id, campaign_id):
+    payload = request.get_json(silent=True) or {}
+    status = payload.get('status', 'draft')
+    campaign = next((item for item in get_recovery_campaigns(workspace_id) if item['id'] == campaign_id), None)
+    if not campaign:
+        return jsonify({'error': 'Campaign not found'}), 404
+    campaign['status'] = status
+    update_recovery_campaign(workspace_id, campaign_id, campaign)
+    create_notification(workspace_id, 'Campaign updated', f"Campaign '{campaign.get('name')}' moved to {status}.", 'success')
+    return jsonify({'status': 'success', 'campaign': campaign})
+
+
+@app.route('/api/simulation', methods=['GET'])
+@workspace_required
+def simulation(workspace_id):
+    return jsonify(get_simulation_summary(workspace_id))
+
+
+@app.route('/api/strategy-analytics', methods=['GET'])
+@workspace_required
+def strategy_analytics(workspace_id):
+    return jsonify({'strategies': get_strategy_analytics(workspace_id)})
+
+
+@app.route('/api/notifications', methods=['GET'])
+@workspace_required
+def notifications(workspace_id):
+    return jsonify({'notifications': get_notifications(workspace_id)})
+
+
+@app.route('/api/webhooks/activity', methods=['GET'])
+@workspace_required
+def webhook_activity(workspace_id):
+    return jsonify({'events': get_webhook_activity(workspace_id)})
+
+
+@app.route('/api/recovery-outcomes', methods=['GET'])
+@workspace_required
+def recovery_outcomes(workspace_id):
+    transactions = get_all_transactions(workspace_id)
+    outcomes = []
+    for transaction in transactions:
+        outcomes.append({
+            'transaction_id': transaction.get('transaction_id'),
+            'customer_name': transaction.get('customer_name'),
+            'amount': transaction.get('amount'),
+            'status': transaction.get('status', 'pending'),
+            'recovery_score': transaction.get('recovery_score', 0),
+            'recommended_action': transaction.get('recommended_action', 'manual_review'),
+            'updated_at': transaction.get('created_at'),
+        })
+    return jsonify({'outcomes': outcomes})
 
 
 @app.route('/api/transactions', methods=['GET'])
@@ -239,6 +369,17 @@ def razorpay_webhook(workspace_id):
 @app.route('/health', methods=['GET'])
 def health():
     return jsonify({'status': 'ok'})
+
+
+@app.route('/', methods=['GET'])
+def root():
+    frontend_url = allowed_origins[0] if allowed_origins else 'http://localhost:4173'
+    return jsonify({
+        'service': 'RecoverAI API',
+        'status': 'ok',
+        'frontend': frontend_url,
+        'api': '/api',
+    })
 
 
 if __name__ == '__main__':

@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api';
+const API_BASE = import.meta.env.VITE_API_BASE_URL || '/api';
 
 async function request(path, options) {
   const res = await fetch(`${API_BASE}${path}`, { credentials: 'include', ...options });
@@ -9,6 +9,54 @@ async function request(path, options) {
 
 export async function fetchDashboard() {
   return request('/dashboard');
+}
+
+export async function fetchCampaigns() {
+  return request('/campaigns');
+}
+
+export async function createCampaign(payload) {
+  return request('/campaigns', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateCampaignStatus(campaignId, status) {
+  return request(`/campaigns/${campaignId}/status`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function fetchGuardrails() {
+  return request('/guardrails');
+}
+
+export async function saveGuardrails(payload) {
+  return request('/guardrails', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchSimulation() {
+  return request('/simulation');
+}
+
+export async function fetchStrategyAnalytics() {
+  return request('/strategy-analytics');
+}
+
+export async function fetchNotifications() {
+  return request('/notifications');
+}
+
+export async function fetchWebhookActivity() {
+  return request('/webhooks/activity');
 }
 
 export async function fetchTransactions() {
